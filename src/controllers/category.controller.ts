@@ -1,0 +1,105 @@
+import { Request, Response } from 'express'
+import { z } from 'zod'
+import slugify from 'slugify'
+import { prisma } from '../utils/prisma'
+import { notFound } from '../utils/AppError'
+
+const categorySchema = z.object({
+  name:        z.string().min(1).max(100),
+  parentId:    z.string().nullable().optional(),
+  description: z.string().optional(),
+  imageUrl:    z.string().optional(),
+  isActive:    z.boolean().default(true),
+  sortOrder:   z.number().int().default(0),
+})
+
+export async function list(
+  _req: Request,
+  res:  Response
+): Promise<void> {
+  const categories = await prisma.category.findMany({
+    where:   { isActive: true },
+    include: { parent: { select: { id: true, name: true, slug: true } } },
+    orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+  })
+  res.json({ success: true, data: categories })
+}
+
+export async function listAll(
+  _req: Request,
+  res:  Response
+): Promise<void> {
+  const categories = await prisma.category.findMany({
+    include: { parent: { select: { id: true, name: true, slug: true } } },
+    orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+  })
+  res.json({ success: true, data: categories })
+}
+
+export async function getBySlug(
+  req: Request,
+  res: Response
+): Promise<void> {
+  const cat = await prisma.category.findFirst({
+    where:   { slug: req.params.slug, isActive: true },
+    include: { parent: { select: { id: true, name: true, slug: true } } },
+  })
+  if (!cat) throw notFound('Category')
+  res.json({ success: true, data: cat })
+}
+
+export async function create(
+  req: Request,
+  res: Response
+): Promise<void> {
+  const body = categorySchema.parse(req.body)
+  const slug = slugify(body.name, { lower: true, strict: true })
+  const cat  = await prisma.category.create({
+    data: { ...body, slug },
+  })
+  res.status(201).json({ success: true, data: cat })
+}
+
+export async function update(
+  req: Request,
+  res: Response
+): Promise<void> {
+  const body: any = categorySchema.partial().parse(req.body)
+  if (body.name) {
+    body.slug = slugify(body.name, { lower: true, strict: true })
+  }
+  const cat = await prisma.category.update({
+    where: { id: req.params.id },
+    data:  body,
+  })
+  if (!cat) throw notFound('Category')
+  res.json({ success: true, data: cat })
+}
+
+export async function remove(
+  req: Request,
+  res: Response
+): Promise<void> {
+  const activeProductCount = await prisma.product.count({
+    where: { categoryId: req.params.id, isActive: true },
+  })
+
+  if (activeProductCount > 0) {
+    res.status(400).json({
+      success: false,
+      message: `Cannot delete — this category has ${activeProductCount} active products. Delete the products first.`,
+    })
+    return
+  }
+
+  // Delete or nullify inactive products first
+  await prisma.product.deleteMany({
+    where: { categoryId: req.params.id, isActive: false },
+  })
+
+  await prisma.category.delete({
+    where: { id: req.params.id },
+  })
+
+  res.json({ success: true, message: 'Category deleted' })
+}
